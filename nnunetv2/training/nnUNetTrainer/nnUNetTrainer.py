@@ -1235,19 +1235,21 @@ class nnUNetTrainer(object):
         # hit its time limit. This is where we act on it, so that we always exit on a clean epoch boundary.
         exit_now = self._exit_signal_received()
 
-        # handling periodic checkpointing
-        save_latest_checkpoint = (self.current_epoch + 1) % self.save_every == 0 and self.current_epoch != (self.num_epochs - 1)
-        if save_latest_checkpoint or exit_now:
-            self.save_checkpoint(join(self.output_folder, 'checkpoint_latest.safetensors'))
 
-        # handle 'best' checkpointing. ema_fg_dice is computed by the logger and can be accessed like this
-        if self._best_ema is None or self.logger.get_value('ema_fg_dice', step=-1) > self._best_ema:
-            self._best_ema = self.logger.get_value('ema_fg_dice', step=-1)
-            self.print_to_log_file(f"Yayy! New best EMA pseudo Dice: {np.round(self._best_ema, decimals=4)}")
-            self.save_checkpoint(join(self.output_folder, 'checkpoint_best.safetensors'))
+        if False:
+            # handling periodic checkpointing
+            save_latest_checkpoint = (self.current_epoch + 1) % self.save_every == 0 and self.current_epoch != (self.num_epochs - 1)
+            if save_latest_checkpoint or exit_now:
+                self.save_checkpoint(join(self.output_folder, 'checkpoint_latest.safetensors'))
 
-        if self.global_rank == 0:
-            self.logger.plot_progress_png(self.output_folder)
+            # handle 'best' checkpointing. ema_fg_dice is computed by the logger and can be accessed like this
+            if self._best_ema is None or self.logger.get_value('ema_fg_dice', step=-1) > self._best_ema:
+                self._best_ema = self.logger.get_value('ema_fg_dice', step=-1)
+                self.print_to_log_file(f"Yayy! New best EMA pseudo Dice: {np.round(self._best_ema, decimals=4)}")
+                self.save_checkpoint(join(self.output_folder, 'checkpoint_best.safetensors'))
+
+            if self.global_rank == 0:
+                self.logger.plot_progress_png(self.output_folder)
 
         if exit_now:
             self.print_to_log_file("Epoch ended and termination signal received. checkpoint_latest is written, "
