@@ -408,6 +408,24 @@ class DynamicPretrainedTrainer(PretrainedTrainer):
         del pre_train_statedict, encoder_weights, new_encoder_weights
         return network, pt_weight_in_ch_mismatch
 
+class DynamicPretrainedTrainer_1Percent(DynamicPretrainedTrainer):
+
+    def __init__(
+            self,
+            plans: dict,
+            configuration: str,
+            fold: int,
+            dataset_json: dict,
+            device: torch.device = torch.device("cuda"),
+    ):
+        super().__init__(plans, configuration, fold, dataset_json, device)
+
+        self.num_iterations_per_epoch = 3
+        self.num_val_iterations_per_epoch = 1
+
+
+
+
 class DynamicPretrainedTrainer_adam_150ep(DynamicPretrainedTrainer):
 
     def __init__(
