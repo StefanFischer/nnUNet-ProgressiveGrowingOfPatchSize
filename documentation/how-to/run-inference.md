@@ -28,6 +28,17 @@ By default, inference uses the 5 trained folds as an ensemble. If you trained th
 nnUNetv2_predict -i INPUT_FOLDER -o OUTPUT_FOLDER -d DATASET_NAME_OR_ID -c CONFIGURATION -f all
 ```
 
+### Memory-efficient (streaming) inference (optional)
+
+For datasets with many classes and/or very large images, where the default predictor needs too much RAM/VRAM,
+`nnUNetv2_predict_streaming` is an optional drop-in alternative that streams the prediction so the full probability
+volume is never held in memory. With `--save_probabilities` it writes the probabilities to disk as it goes (`.b2nd`
+files instead of `.npz`; `nnUNetv2_ensemble` does not read them). Its resampling follows the
+plans, so the segmentations match those of `nnUNetv2_predict` up to floating-point rounding at label boundaries.
+See:
+
+- [Memory-efficient (streaming) inference](run-inference-streaming.md)
+
 ## Ensemble multiple configuration outputs
 
 ```bash
@@ -42,7 +53,7 @@ The input folders must contain probability files produced with `--save_probabili
 nnUNetv2_apply_postprocessing \
   -i FOLDER_WITH_PREDICTIONS \
   -o OUTPUT_FOLDER \
-  --pp_pkl_file POSTPROCESSING_FILE \
+  -pp_file POSTPROCESSING_FILE \
   -plans_json PLANS_FILE \
   -dataset_json DATASET_JSON_FILE
 ```
@@ -64,8 +75,10 @@ versions have `.pth` files, which are still read. `-chk` takes either name: if t
 with the other extension is used, so the default `-chk checkpoint_final.safetensors` also finds a
 `checkpoint_final.pth`.
 
-A `.pth` is a pickle, and loading one runs any code it contains. A safetensors file holds only data. To convert the
-`.pth` checkpoints of finished trainings (only those you trust):
+A `.pth` is a pickle, and loading a pickle can run any code it contains. nnU-Net therefore loads `.pth` files with
+a restricted unpickler, which only rebuilds tensors and plain data; a file that asks for anything else is
+refused (see [SECURITY.md](../../SECURITY.md)). A safetensors file holds only data. To convert the
+`.pth` checkpoints of finished trainings:
 
 ```bash
 nnUNetv2_convert_checkpoints_to_safetensors -i $nnUNet_results/DatasetXXX_Name

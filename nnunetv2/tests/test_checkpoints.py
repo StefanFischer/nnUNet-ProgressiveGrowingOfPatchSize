@@ -22,6 +22,7 @@ from nnunetv2.utilities import checkpoints, convert_checkpoints
 from nnunetv2.utilities.checkpoints import assert_checkpoints_equal, find_checkpoint_file, load_checkpoint_file, \
     load_network_weights, read_checkpoint_metadata, resolve_checkpoint_file, save_checkpoint_file, \
     without_training_state
+from nnunetv2.utilities.serialization import UNSAFE_PICKLE_ENV_VAR, UntrustedPickleError
 
 
 def _unet_kwargs(norm):
@@ -463,13 +464,15 @@ def _fake_trainer(ckpt: dict, num_epochs: int = 10) -> SimpleNamespace:
     opt = torch.optim.SGD(net.parameters(), lr=0.01, momentum=0.99, nesterov=True)
     opt.load_state_dict(ckpt['optimizer_state'])
     messages = []
-    return SimpleNamespace(
+    trainer = SimpleNamespace(
         global_rank=0, disable_checkpointing=False, is_ddp=False, was_initialized=True, device=torch.device('cpu'),
         network=net, optimizer=opt, grad_scaler=None, logger=_FakeLogger(ckpt['logging']), _best_ema=ckpt['_best_ema'],
         current_epoch=ckpt['current_epoch'] - 1,  # save_checkpoint stores current_epoch + 1
         num_epochs=num_epochs, my_init_kwargs=ckpt['init_args'],
         inference_allowed_mirroring_axes=ckpt['inference_allowed_mirroring_axes'],
         print_to_log_file=lambda *args, **kwargs: messages.append(' '.join(str(a) for a in args)), messages=messages)
+    trainer._load_optimizer_state = lambda state: nnUNetTrainer._load_optimizer_state(trainer, state)
+    return trainer
 
 
 class TestTrainerCheckpoints(_TmpDirTestCase):
@@ -619,10 +622,15 @@ class TestConverter(_TmpDirTestCase):
                 convert_checkpoints.convert_checkpoint(pth)
         self.assertEqual(os.listdir(fold), ['checkpoint_best.pth'])
 
+        # a custom object: refused when loading, and, if the user allows loading it, when saving
         ckpt['init_args']['something'] = _Unpicklable()
         torch.save(ckpt, pth)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(UntrustedPickleError):
             convert_checkpoints.convert_checkpoint(pth)
+        self.assertEqual(os.listdir(fold), ['checkpoint_best.pth'])
+        with mock.patch.dict(os.environ, {UNSAFE_PICKLE_ENV_VAR: '1'}):
+            with self.assertRaises(ValueError):
+                convert_checkpoints.convert_checkpoint(pth)
         self.assertEqual(os.listdir(fold), ['checkpoint_best.pth'])
 
     def test_read_back_never_falls_back_to_the_pth(self):

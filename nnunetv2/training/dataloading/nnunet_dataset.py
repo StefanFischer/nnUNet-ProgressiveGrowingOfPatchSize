@@ -7,12 +7,13 @@ from typing import Optional, Sequence, Tuple
 
 import blosc2
 import numpy as np
-from batchgenerators.utilities.file_and_folder_operations import join, load_pickle, isfile, write_pickle, subfiles
+from batchgenerators.utilities.file_and_folder_operations import join, isfile, subfiles
 
 from nnunetv2.configuration import default_num_processes
 from nnunetv2.training.dataloading.foreground_locations import (
     MMAP_KWARGS, ForegroundLocationsBase, announce_missing_store, get_foreground_locations)
 from nnunetv2.training.dataloading.utils import unpack_dataset
+from nnunetv2.utilities.serialization import load_properties, save_properties
 
 # Read-ahead threads per process for blosc2 versions that have read-ahead (blosc2.set_prefetch)
 BLOSC2_READ_AHEAD_THREADS = 4
@@ -31,8 +32,8 @@ def enable_blosc2_read_ahead():
 
     The setting is per process, so this runs in every process that loads cases (the data loader workers too).
     blosc2's own BLOSC_PREFETCH environment variable takes precedence: if it is set, blosc2 has applied it already and
-    nothing is changed here. BLOSC_PREFETCH=0 turns read-ahead off, BLOSC_PREFETCH=1 suits nodes with very many loader
-    processes (~50 and more), where the kernel's CPU time for the reads becomes the limit. Older blosc2 versions do not
+    nothing is changed here. BLOSC_PREFETCH=0 turns read-ahead off. 4 threads also suit nodes that run many trainings:
+    on NFS, with up to 96 loader processes per node, no other setting was clearly faster. Older blosc2 versions do not
     have read-ahead; then this does nothing.
     """
     global _blosc2_read_ahead_pid
@@ -48,12 +49,49 @@ def enable_blosc2_read_ahead():
         warnings.warn(f'Could not turn on blosc2 read-ahead ({e!r}); reading without it.')
 
 
+def write_b2nd(arr: np.ndarray, path: str, chunks, blocks, cparams: dict) -> None:
+    """
+    Compress ``arr`` into a blosc2 array in RAM and write it to ``path`` with Python's own file I/O, so that every
+    write error raises.
+
+    Letting blosc2 write the file (blosc2.asarray(urlpath=...)) catches errors of the write calls themselves, but not
+    errors reported when the file is closed: blosc2 discards the result of closing the file and never calls fsync
+    (checked up to c-blosc2 3.5.0). Network filesystems such as NFS report a full quota or disk only when the data
+    reaches the server, which is at fsync or close at the latest, so preprocessing onto a full NFS share could leave
+    truncated cases behind and still finish without an error. Python raises on errors in write, fsync and close.
+
+    The data is written to ``path + '.tmp'`` and renamed onto ``path`` once it is on disk, so a failed or interrupted
+    write never leaves a partial file under the final name. An existing file at ``path`` is replaced.
+
+    The compressed array is held in RAM twice while it is written: as a frame (contiguous=True) and as the bytes
+    to_cframe() copies it into. Without contiguous=True, blosc2 releases up to 4.14.1 build a third copy in
+    to_cframe(). The files are the same either way.
+    """
+    compressed = blosc2.asarray(np.ascontiguousarray(arr), chunks=chunks, blocks=blocks, cparams=cparams,
+                                contiguous=True)
+    cframe = compressed.to_cframe()
+    del compressed
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(cframe)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def comp_blosc2_params(
     image_size: Sequence[int],
     patch_size: Sequence[int],
     bytes_per_pixel: int = 4,
     max_block_nbytes: int = 128 * 1024,
-    max_chunk_nbytes: int = 6 * 1024**2,
+    max_chunk_nbytes: int = 1536 * 1024,
     max_chunk_to_patch_ratio_per_axis: Optional[float] = 1.5,
     grow_singleton_patch_axes: bool = False,
 ) -> Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]:
@@ -71,6 +109,14 @@ def comp_blosc2_params(
 
     max_block_nbytes and max_chunk_nbytes are hard caps on the logical useful
     payload, not on any internally padded Blosc2 extent.
+
+    Defaults: 128 KiB blocks (smaller blocks made training reads slower: each decoded
+    block is copied into the patch row by row, and the training loader crops the
+    rotation-enlarged initial patch, so few blocks are decoded beyond the patch anyway)
+    and 1.5 MiB chunks (up to 6 MiB before; smaller chunks keep blosc2's copy of the
+    decoded blocks into the patch more cache friendly: a few % faster reads of large
+    cases, same file size and write time). 2D configurations keep their single-slice
+    chunks unless a slice is larger than 1.5 MiB (a 512x512 float32 slice is 1 MiB).
 
     Block and chunk shapes are chosen to roughly follow the image aspect ratio,
     subject to:
@@ -262,7 +308,8 @@ class nnUNetBaseDataset(ABC):
     def foreground_locations(self) -> ForegroundLocationsBase:
         """
         Access to the foreground sampling locations of this dataset. Backed by the compressed store if one is
-        present, otherwise by the legacy class_locations entries in the per-case pkl files.
+        present, otherwise by the legacy class_locations entries in the per-case pkl files of older nnU-Net
+        versions.
         """
         if self._foreground_locations is None:
             self._foreground_locations = get_foreground_locations(self.source_folder)
@@ -282,7 +329,7 @@ class nnUNetBaseDataset(ABC):
 
     def get_properties(self, identifier) -> dict:
         """Case properties (spacing, cropping bbox, shapes, ...). Needed for validation/export, not for training."""
-        return load_pickle(join(self.source_folder, identifier + '.pkl'))
+        return load_properties(join(self.source_folder, identifier))
 
     def get_shape(self, identifier) -> Tuple[int, ...]:
         """
@@ -355,7 +402,7 @@ class nnUNetDatasetNumpy(nnUNetBaseDataset):
             output_filename_truncated: str
     ):
         np.savez_compressed(output_filename_truncated + '.npz', data=data, seg=seg)
-        write_pickle(properties, output_filename_truncated + '.pkl')
+        save_properties(properties, output_filename_truncated)
 
     @staticmethod
     def save_seg(
@@ -507,23 +554,10 @@ class nnUNetDatasetBlosc2(nnUNetBaseDataset):
 
         # print(output_filename_truncated, data.shape, seg.shape, blocks, chunks, blocks_seg, chunks_seg, data.dtype, seg.dtype)
 
-        blosc2.asarray(
-            np.ascontiguousarray(data),
-            urlpath=output_filename_truncated + '.b2nd',
-            chunks=chunks,
-            blocks=blocks,
-            cparams=cparams,
-        )
+        write_b2nd(data, output_filename_truncated + '.b2nd', chunks, blocks, cparams)
+        write_b2nd(seg, output_filename_truncated + '_seg.b2nd', chunks_seg, blocks_seg, cparams_seg)
 
-        blosc2.asarray(
-            np.ascontiguousarray(seg),
-            urlpath=output_filename_truncated + '_seg.b2nd',
-            chunks=chunks_seg,
-            blocks=blocks_seg,
-            cparams=cparams_seg,
-        )
-
-        write_pickle(properties, output_filename_truncated + '.pkl')
+        save_properties(properties, output_filename_truncated)
 
     @staticmethod
     def save_seg(
@@ -532,12 +566,12 @@ class nnUNetDatasetBlosc2(nnUNetBaseDataset):
             chunks_seg=None,
             blocks_seg=None
     ):
+        # Remove an existing file first, so that a failed write does not leave an older segmentation in its place
         if isfile(output_filename_truncated + '.b2nd'):
             os.remove(output_filename_truncated + '.b2nd')
         # Without an explicit thread count blosc2 uses the process-wide blosc2.nthreads (all cores unless
         # set_nthreads(1) ran in this process). save_seg runs in the export pool's workers, so that oversubscribes.
-        blosc2.asarray(seg, urlpath=output_filename_truncated + '.b2nd', chunks=chunks_seg, blocks=blocks_seg,
-                       cparams={'nthreads': 1})
+        write_b2nd(seg, output_filename_truncated + '.b2nd', chunks_seg, blocks_seg, {'nthreads': 1})
 
     @staticmethod
     def get_identifiers(folder: str) -> List[str]:
@@ -561,11 +595,9 @@ file_ending_dataset_mapping = {
 
 
 def infer_dataset_class(folder: str) -> Union[Type[nnUNetDatasetBlosc2], Type[nnUNetDatasetNumpy]]:
+    # case properties (json, or pkl from older nnU-Net versions) and unpacked arrays (npy) exist in both variants
     file_endings = set([os.path.basename(i).split('.')[-1] for i in subfiles(folder, join=False)])
-    if 'pkl' in file_endings:
-        file_endings.remove('pkl')
-    if 'npy' in file_endings:
-        file_endings.remove('npy')
+    file_endings -= {'json', 'pkl', 'npy'}
     assert len(file_endings) == 1, (f'Found more than one file ending in the folder {folder}. '
                                     f'Unable to infer nnUNetDataset variant!')
     return file_ending_dataset_mapping[list(file_endings)[0]]
