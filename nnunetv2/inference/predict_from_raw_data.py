@@ -1,6 +1,7 @@
 import inspect
 import itertools
 import warnings
+import weakref
 import multiprocessing
 import os
 from copy import deepcopy
@@ -26,11 +27,12 @@ from nnunetv2.inference.export_prediction import export_prediction_from_logits, 
     convert_predicted_logits_to_segmentation_with_correct_shape
 from nnunetv2.inference.sliding_window_prediction import compute_gaussian, \
     compute_steps_for_sliding_window
+from nnunetv2.preprocessing.preprocessors.default_preprocessor import skip_seg_kwargs
 from nnunetv2.utilities.file_path_utilities import get_output_folder, check_workers_alive_and_busy
 from nnunetv2.utilities.checkpoints import find_checkpoint_file, load_checkpoint_file
 from nnunetv2.utilities.find_objects import recursive_find_trainer_class_by_name
 from nnunetv2.utilities.helpers import empty_cache, dummy_context, is_optimized_module, \
-    set_default_inductor_cache_dir
+    set_default_inductor_cache_dir, compile_available
 from nnunetv2.utilities.json_export import recursive_fix_for_json_export
 from nnunetv2.utilities.label_handling.label_handling import determine_num_input_channels, \
     convert_labelmap_to_one_hot
@@ -39,6 +41,9 @@ from nnunetv2.utilities.utils import create_lists_from_splitted_dataset_folder
 
 
 class nnUNetPredictor(object):
+    # file ending of saved probabilities: a case counts as predicted (overwrite=False) only if this file exists too
+    probabilities_file_ending = '.npz'
+
     def __init__(self,
                  tile_step_size: float = 0.5,
                  use_gaussian: bool = True,
@@ -54,13 +59,16 @@ class nnUNetPredictor(object):
 
         self.plans_manager, self.configuration_manager, self.list_of_parameters, self.network, self.dataset_json, \
         self.trainer_name, self.allowed_mirroring_axes, self.label_manager = None, None, None, None, None, None, None, None
+        # (network module, state dict) last loaded by _load_parameters, see there
+        self._loaded_parameters = None
 
         self.tile_step_size = tile_step_size
         self.use_gaussian = use_gaussian
         self.use_mirroring = use_mirroring
-        if device.type == 'cuda':
-            torch.backends.cudnn.benchmark = True
-        else:
+        # torch.backends.cudnn.benchmark is left as it is: its algorithm search costs time and device memory on the
+        # first case, which only pays off over many cases, and the algorithms it picks (and with them the predictions)
+        # can differ between runs
+        if device.type != 'cuda':
             print('perform_everything_on_device=True is only supported for cuda devices! Setting this to False')
             perform_everything_on_device = False
         self.device = device
@@ -136,6 +144,7 @@ class nnUNetPredictor(object):
         network.load_state_dict(parameters[0])
 
         self.network = network
+        self._loaded_parameters = (weakref.ref(network), parameters[0])
 
         self.dataset_json = dataset_json
         self.trainer_name = trainer_name
@@ -158,6 +167,8 @@ class nnUNetPredictor(object):
         self.configuration_manager = configuration_manager
         self.list_of_parameters = parameters
         self.network = network
+        # we don't know what network holds, so the first prediction loads parameters[0]
+        self._loaded_parameters = None
         self.dataset_json = dataset_json
         self.trainer_name = trainer_name
         self.allowed_mirroring_axes = inference_allowed_mirroring_axes
@@ -166,8 +177,12 @@ class nnUNetPredictor(object):
         allow_compile = allow_compile and ('nnUNet_compile' in os.environ.keys()) and (
                     os.environ['nnUNet_compile'].lower() in ('true', '1', 't'))
         allow_compile = allow_compile and not is_optimized_module(self.network)
-        if isinstance(self.network, DistributedDataParallel):
-            allow_compile = allow_compile and is_optimized_module(self.network.module)
+        # under DDP the trainer has decided already: DDP(compiled network) must not be compiled a second time (that gave
+        # compiled(DDP(compiled network)) and a second compile at the start of every DDP validation), and DDP(network)
+        # was left uncompiled on purpose (_do_i_compile)
+        allow_compile = allow_compile and not isinstance(self.network, DistributedDataParallel)
+        # nor where the trainer left it uncompiled because torch.compile cannot run on this GPU (no Triton, #2115)
+        allow_compile = allow_compile and (self.device.type != 'cuda' or compile_available(self.device)[0])
         if allow_compile:
             print('Using torch.compile')
             set_default_inductor_cache_dir()
@@ -214,7 +229,7 @@ class nnUNetPredictor(object):
         if not overwrite and output_filename_truncated is not None:
             tmp = [isfile(i + self.dataset_json['file_ending']) for i in output_filename_truncated]
             if save_probabilities:
-                tmp2 = [isfile(i + '.npz') for i in output_filename_truncated]
+                tmp2 = [isfile(i + self.probabilities_file_ending) for i in output_filename_truncated]
                 tmp = [i and j for i, j in zip(tmp, tmp2)]
             not_existing_indices = [i for i, j in enumerate(tmp) if not j]
 
@@ -452,8 +467,6 @@ class nnUNetPredictor(object):
         if isinstance(data_iterator, MultiThreadedAugmenter):
             data_iterator._finish()
 
-        # clear lru cache
-        compute_gaussian.cache_clear()
         # clear device cache
         empty_cache(self.device)
         return ret
@@ -505,6 +518,20 @@ class nnUNetPredictor(object):
             else:
                 return ret
 
+    def _load_parameters(self, params: dict):
+        """
+        Loads params into self.network unless it holds them already (tracked by identity of module and state dict), so
+        a single model is not reloaded for every case. Changing weights in place is not detected: whoever does that
+        must load them or set self._loaded_parameters = None.
+        """
+        # messing with state dict names...
+        module = self.network._orig_mod if is_optimized_module(self.network) else self.network
+        loaded = getattr(self, '_loaded_parameters', None)  # subclasses might not call our __init__
+        if loaded is not None and loaded[0]() is module and loaded[1] is params:
+            return
+        module.load_state_dict(params)
+        self._loaded_parameters = (weakref.ref(module), params)
+
     @torch.inference_mode()
     def predict_logits_from_preprocessed_data(self, data: torch.Tensor) -> torch.Tensor:
         """
@@ -519,12 +546,7 @@ class nnUNetPredictor(object):
         prediction = None
 
         for params in self.list_of_parameters:
-
-            # messing with state dict names...
-            if not is_optimized_module(self.network):
-                self.network.load_state_dict(params)
-            else:
-                self.network._orig_mod.load_state_dict(params)
+            self._load_parameters(params)
 
             # why not leave prediction on device if perform_everything_on_device? Because this may cause the
             # second iteration to crash due to OOM. Grabbing that with try except cause way more bloated code than
@@ -785,7 +807,8 @@ class nnUNetPredictor(object):
                 sps,
                 self.plans_manager,
                 self.configuration_manager,
-                self.dataset_json
+                self.dataset_json,
+                **skip_seg_kwargs(preprocessor.run_case)
             )
             if folder_with_segs_from_prev_stage is not None:
                 seg_onehot = convert_labelmap_to_one_hot(seg[0], label_manager.foreground_labels, data.dtype)
@@ -804,8 +827,6 @@ class nnUNetPredictor(object):
                      data_properties,
                      save_probabilities))
 
-        # clear lru cache
-        compute_gaussian.cache_clear()
         # clear device cache
         empty_cache(self.device)
         return ret

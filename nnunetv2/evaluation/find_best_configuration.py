@@ -13,7 +13,7 @@ from nnunetv2.evaluation.evaluate_predictions import compute_metrics_on_folder, 
 from nnunetv2.paths import nnUNet_preprocessed, nnUNet_results
 from nnunetv2.postprocessing.remove_connected_components import determine_postprocessing
 from nnunetv2.utilities.file_path_utilities import maybe_convert_to_dataset_name, get_output_folder, \
-    convert_identifier_to_trainer_plans_config, get_ensemble_name, folds_tuple_to_string
+    get_ensemble_name, folds_tuple_to_string
 from nnunetv2.utilities.plans_handling.plans_handler import PlansManager
 
 default_trained_models = tuple([
@@ -64,14 +64,15 @@ def generate_inference_command(dataset_name_or_id: Union[int, str], configuratio
     trained_model_folder = get_output_folder(dataset_name_or_id, trainer_name, plans_identifier, configuration_name, fold=None)
     plans_manager = PlansManager(join(trained_model_folder, 'plans.json'))
     configuration_manager = plans_manager.get_configuration(configuration_name)
-    if 'previous_stage' in plans_manager.available_configurations:
+    if configuration_manager.previous_stage_name is not None and folder_with_segs_from_prev_stage is None:
         prev_stage = configuration_manager.previous_stage_name
         predict_command += generate_inference_command(dataset_name_or_id, prev_stage, plans_identifier, trainer_name,
-                                                      folds, None, output_folder='OUTPUT_FOLDER_PREV_STAGE') + '\n'
+                                                      folds, None, input_folder=input_folder,
+                                                      output_folder='OUTPUT_FOLDER_PREV_STAGE') + '\n'
         folder_with_segs_from_prev_stage = 'OUTPUT_FOLDER_PREV_STAGE'
 
-    predict_command = f'nnUNetv2_predict -d {dataset_name_or_id} -i {input_folder} -o {output_folder} -f {fold_str} ' \
-                      f'-tr {trainer_name} -c {configuration_name} -p {plans_identifier}'
+    predict_command += f'nnUNetv2_predict -d {dataset_name_or_id} -i {input_folder} -o {output_folder} -f {fold_str} ' \
+                       f'-tr {trainer_name} -c {configuration_name} -p {plans_identifier}'
     if folder_with_segs_from_prev_stage is not None:
         predict_command += f' -prev_stage_predictions {folder_with_segs_from_prev_stage}'
     if save_npz:
@@ -101,7 +102,8 @@ def find_best_configuration(dataset_name_or_id,
         accumulate_cv_results(output_folder, merged_output_folder, folds, num_processes, overwrite)
         all_results[identifier] = {
             'source': merged_output_folder,
-            'result': load_summary_json(join(merged_output_folder, 'summary.json'))['foreground_mean']['Dice']
+            'result': load_summary_json(join(merged_output_folder, 'summary.json'))['foreground_mean']['Dice'],
+            'models': [m]
         }
 
     if allow_ensembling:
@@ -136,7 +138,8 @@ def find_best_configuration(dataset_name_or_id,
                 all_results[identifier] = \
                     {
                     'source': output_folder_ensemble,
-                    'result': load_summary_json(join(output_folder_ensemble, 'summary.json'))['foreground_mean']['Dice']
+                    'result': load_summary_json(join(output_folder_ensemble, 'summary.json'))['foreground_mean']['Dice'],
+                    'models': [m1, m2]
                     }
 
     # pick best and report inference command
@@ -170,37 +173,21 @@ def find_best_configuration(dataset_name_or_id,
         'best_model_or_ensemble': {
             'result_on_crossval_pre_pp': all_results[best_key]["result"],
             'result_on_crossval_post_pp': load_json(join(all_results[best_key]['source'], 'postprocessed', 'summary.json'))['foreground_mean']['Dice'],
-            'postprocessing_file': join(all_results[best_key]['source'], 'postprocessing.pkl'),
+            'postprocessing_file': join(all_results[best_key]['source'], 'postprocessing.json'),
             'some_plans_file': join(all_results[best_key]['source'], 'plans.json'),
             # just needed for label handling, can
             # come from any of the ensemble members (if any)
             'selected_model_or_models': []
         }
     }
-    # convert best key to inference command:
-    if best_key.startswith('ensemble___'):
-        prefix, m1, m2, folds_string = best_key.split('___')
-        tr1, pl1, c1 = convert_identifier_to_trainer_plans_config(m1)
-        tr2, pl2, c2 = convert_identifier_to_trainer_plans_config(m2)
+    # convert best key to inference command. We take the models from all_results instead of parsing best_key because
+    # plans identifiers can contain '__' and '___' (nnUNetv2_preprocess_like_nnssl), which makes the key ambiguous
+    for m in all_results[best_key]['models']:
         return_dict['best_model_or_ensemble']['selected_model_or_models'].append(
             {
-                'configuration': c1,
-                'trainer': tr1,
-                'plans_identifier': pl1,
-            })
-        return_dict['best_model_or_ensemble']['selected_model_or_models'].append(
-            {
-                'configuration': c2,
-                'trainer': tr2,
-                'plans_identifier': pl2,
-            })
-    else:
-        tr, pl, c = convert_identifier_to_trainer_plans_config(best_key)
-        return_dict['best_model_or_ensemble']['selected_model_or_models'].append(
-            {
-                'configuration': c,
-                'trainer': tr,
-                'plans_identifier': pl,
+                'configuration': m['configuration'],
+                'trainer': m['trainer'],
+                'plans_identifier': m['plans'],
             })
 
     save_json(return_dict, join(nnUNet_results, dataset_name, 'inference_information.json'))  # save this so that we don't have to run this
@@ -251,7 +238,8 @@ def print_inference_instructions(inference_info_dict: dict, instructions_file: s
 
     _print_and_maybe_write_to_file("\n***Once inference is completed, run postprocessing like this:***\n")
     _print_and_maybe_write_to_file(f"nnUNetv2_apply_postprocessing -i OUTPUT_FOLDER -o OUTPUT_FOLDER_PP "
-          f"-pp_pkl_file {inference_info_dict['best_model_or_ensemble']['postprocessing_file']} -np {default_num_processes} "
+          f"-pp_file {inference_info_dict['best_model_or_ensemble']['postprocessing_file']} "
+          f"-np {default_num_processes} "
           f"-plans_json {inference_info_dict['best_model_or_ensemble']['some_plans_file']}")
 
 
