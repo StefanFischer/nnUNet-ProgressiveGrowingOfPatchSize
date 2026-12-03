@@ -747,7 +747,7 @@ class nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Perfo
         self.current_epoch = 0
 
 
-class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_OTO_1Percent(nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Performance):
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_OTO_a94c156_1Percent(nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance):
     def __init__(self, plans: dict, configuration: str, fold: int, dataset_json: dict,
                  device: torch.device = torch.device('cuda')):
         # original value of oversample_foreground_percent=0.33 is overwritten to 0.5, as nnU-Net falls back to a oversample_foreground_percent=0.5 for batchsize=2 (one forced foreground patch and one random/background patch)
@@ -765,7 +765,7 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_OTO_1Percent(nnUNe
         ### Some hyperparameters for you to fiddle with
         self.initial_lr = 1e-2
         self.weight_decay = 3e-5
-        self.num_iterations_per_epoch = 3 # 250
+        self.num_iterations_per_epoch = 250 # 250
         self.num_val_iterations_per_epoch =  1 #50
         self.num_epochs = 1000
         self.current_epoch = 0
