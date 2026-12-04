@@ -30,7 +30,8 @@ Example:
     python totalseg_to_nnunet.py \
         --input /data/Totalsegmentator_dataset_v3 \
         --output_root $nnUNet_raw \
-        --dataset_id 501 --num_workers 16
+        --dataset_id 501 --num_workers 16 \
+        --label_json dataset_totalsegmentatorV3.json
 """
 
 import argparse
@@ -107,7 +108,7 @@ def same_geometry(a: sitk.Image, b: sitk.Image, tol=1e-3) -> bool:
 # ----------------------------------------------------------------------------
 # Per-case conversion (no resampling: volumes are already at target spacing)
 # ----------------------------------------------------------------------------
-def convert_case(subject, root, classes, out_img_dir, out_lbl_dir, expected_spacing,
+def convert_case(subject, root, class_map, out_img_dir, out_lbl_dir, expected_spacing,
                  skip_existing):
     seg_dir = root / subject / "segmentations"
     ct_path = root / subject / "ct.nii.gz"
@@ -122,10 +123,10 @@ def convert_case(subject, root, classes, out_img_dir, out_lbl_dir, expected_spac
         if expected_spacing and not np.allclose(ct.GetSpacing(), expected_spacing, atol=1e-3):
             warnings.append(f"spacing {tuple(round(x, 4) for x in ct.GetSpacing())}")
 
-        lbl_dtype = np.uint8 if len(classes) < 256 else np.uint16
+        lbl_dtype = np.uint8 if max(l for l, _ in class_map) < 256 else np.uint16
         merged = np.zeros(sitk.GetArrayViewFromImage(ct).shape, dtype=lbl_dtype)
         missing, n_overlap = [], 0
-        for lab, cname in enumerate(classes, start=1):
+        for lab, cname in class_map:
             p = seg_dir / f"{cname}.nii.gz"
             if not p.is_file():
                 missing.append(cname)
@@ -160,8 +161,9 @@ def main():
                     help="warn if a CT is not at this isotropic spacing (mm); 0 disables the check")
     ap.add_argument("--test_handling", choices=["imagesTs", "train", "drop"], default="imagesTs",
                     help="what to do with the official test split")
-    ap.add_argument("--classes_file", type=Path, default=None,
-                    help="optional txt with one class name per line (fixes label order/subset)")
+    ap.add_argument("--label_json", type=Path, default=None,
+                    help="dataset.json-style file whose 'labels' dict fixes class name -> id "
+                         "(other keys, e.g. overwrite_image_reader_writer, are carried over)")
     ap.add_argument("--num_workers", type=int, default=8)
     ap.add_argument("--skip_existing", action="store_true")
     args = ap.parse_args()
@@ -178,11 +180,30 @@ def main():
     if not split:
         print("WARNING: no usable meta.csv found -> all subjects go to imagesTr")
 
-    if args.classes_file:
-        classes = [l.strip() for l in args.classes_file.read_text().splitlines() if l.strip()]
+    on_disk = set(discover_classes(root, subjects))
+    template = {}
+    if args.label_json:
+        template = json.loads(args.label_json.read_text())
+        labels = {k: int(v) for k, v in template["labels"].items()}
+        if labels.get("background") != 0:
+            sys.exit("label_json must map 'background' to 0")
+        class_map = sorted((v, k) for k, v in labels.items() if k != "background")
+        ids = [l for l, _ in class_map]
+        if len(set(ids)) != len(ids):
+            sys.exit("label_json contains duplicate label ids")
+        if ids != list(range(1, len(ids) + 1)):
+            print("WARNING: label ids are not consecutive 1..N (nnU-Net expects consecutive ids)")
+        not_on_disk = sorted(k for _, k in class_map if k not in on_disk)
+        not_in_json = sorted(on_disk - {k for _, k in class_map})
+        if not_on_disk:
+            print(f"WARNING: {len(not_on_disk)} classes in label_json have no mask file in any "
+                  f"subject (will be empty): {', '.join(not_on_disk)}")
+        if not_in_json:
+            print(f"WARNING: {len(not_in_json)} mask names on disk are NOT in label_json "
+                  f"(ignored): {', '.join(not_in_json)}")
     else:
-        classes = discover_classes(root, subjects)
-    print(f"{len(subjects)} subjects, {len(classes)} classes")
+        class_map = list(enumerate(sorted(on_disk), start=1))
+    print(f"{len(subjects)} subjects, {len(class_map)} classes")
 
     ds_dir = args.output_root / f"Dataset{args.dataset_id:03d}_{args.dataset_name}"
     dirs = {k: ds_dir / k for k in ("imagesTr", "labelsTr", "imagesTs", "labelsTs")}
@@ -207,7 +228,7 @@ def main():
         subj = [s for s, p in jobs if p == part]
         if not subj:
             continue
-        fn = partial(convert_case, root=root, classes=classes,
+        fn = partial(convert_case, root=root, class_map=class_map,
                      out_img_dir=dirs[f"images{part}"], out_lbl_dir=dirs[f"labels{part}"],
                      expected_spacing=(args.expected_spacing,) * 3 if args.expected_spacing else None,
                      skip_existing=args.skip_existing)
@@ -229,18 +250,19 @@ def main():
     n_train = len(list(dirs["labelsTr"].glob("*.nii.gz")))
 
     labels = {"background": 0}
-    labels.update({c: i for i, c in enumerate(classes, start=1)})
+    labels.update({c: i for i, c in class_map})
     dataset_json = {
         "channel_names": {"0": "CT"},           # 'CT' -> nnU-Net uses CT normalization
-        "labels": labels,
-        "numTraining": n_train,
         "file_ending": ".nii.gz",
         "name": args.dataset_name,
-        "description": f"TotalSegmentator, all {len(classes)} classes, "
+        "description": f"TotalSegmentator, all {len(class_map)} classes, "
                        f"{args.expected_spacing} mm isotropic",
         "reference": "Wasserthal et al., TotalSegmentator, Radiol AI 2023",
         "licence": "CC BY 4.0",
     }
+    dataset_json.update(template)               # keep keys from label_json (reader/writer etc.)
+    dataset_json["labels"] = labels
+    dataset_json["numTraining"] = n_train
     (ds_dir / "dataset.json").write_text(json.dumps(dataset_json, indent=2))
     (ds_dir / "class_mapping.json").write_text(
         json.dumps({i: c for c, i in labels.items()}, indent=2))
