@@ -43,8 +43,8 @@ from functools import partial
 from multiprocessing import Pool
 from pathlib import Path
 
+import nibabel as nib
 import numpy as np
-import SimpleITK as sitk
 
 
 # ----------------------------------------------------------------------------
@@ -107,27 +107,38 @@ def convert_case(subject, root, class_map, out_img_dir, out_lbl_dir, skip_existi
         return subject, "skipped", 0, []
 
     try:
-        ct = sitk.ReadImage(str(ct_path))
-        lbl_dtype = np.uint8 if max(l for l, _ in class_map) < 256 else np.uint16
-        merged = np.zeros(sitk.GetArrayViewFromImage(ct).shape, dtype=lbl_dtype)
+        # nibabel instead of SimpleITK: ITK rejects the non-orthonormal (sheared)
+        # direction matrices that some TotalSegmentator volumes have.
+        ct = nib.load(str(ct_path))
+        shape = ct.shape[:3]
+        max_id = max(l for l, _ in class_map)
+        lbl_dtype = np.uint8 if max_id < 256 else np.uint16
+        merged = np.zeros(shape, dtype=lbl_dtype)
         missing, n_overlap = [], 0
         for lab, cname in class_map:
             p = seg_dir / f"{cname}.nii.gz"
             if not p.is_file():
                 missing.append(cname)
                 continue
-            m_img = sitk.ReadImage(str(p))
-            if m_img.GetSize() != ct.GetSize():
+            m_img = nib.load(str(p))
+            if m_img.shape[:3] != shape:
                 # no rejection: put the mask on the CT grid instead
-                m_img = sitk.Resample(m_img, ct, sitk.Transform(), sitk.sitkNearestNeighbor, 0,
-                                      m_img.GetPixelID())
-            m = sitk.GetArrayViewFromImage(m_img) > 0   # header differences are ignored
+                from nibabel.processing import resample_from_to
+                m_img = resample_from_to(m_img, (shape, ct.affine), order=0)
+            m = np.asanyarray(m_img.dataobj) > 0      # header differences are ignored
+            if m.ndim > 3:
+                m = m.reshape(shape)
             n_overlap += int(np.count_nonzero(m & (merged > 0)))
             merged[m] = lab
 
-        lbl = sitk.GetImageFromArray(merged)
-        lbl.CopyInformation(ct)
-        sitk.WriteImage(lbl, str(out_lbl), useCompression=True)
+        # label uses the CT's affine/header -> identical geometry for nnU-Net
+        hdr = ct.header.copy()
+        hdr.set_data_dtype(lbl_dtype)
+        hdr.set_slope_inter(1, 0)
+        lbl = ct.__class__(merged, ct.affine, hdr)
+        lbl.set_qform(ct.get_qform(), code=int(ct.header["qform_code"]))
+        lbl.set_sform(ct.get_sform(), code=int(ct.header["sform_code"]))
+        nib.save(lbl, str(out_lbl))
         shutil.copyfile(ct_path, out_img)   # image is used unchanged
         return subject, "ok", n_overlap, missing
     except Exception as e:  # keep the pool alive, report at the end
