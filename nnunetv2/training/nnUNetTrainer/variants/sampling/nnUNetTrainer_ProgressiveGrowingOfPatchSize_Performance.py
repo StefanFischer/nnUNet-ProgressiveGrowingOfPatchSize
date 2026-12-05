@@ -769,3 +769,22 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_OTO_a94c156_1Perce
         self.num_val_iterations_per_epoch =  1 #50
         self.num_epochs = 1000
         self.current_epoch = 0
+
+#################################### many classes (TotalSegmentator) ########################################
+from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerDAOrd0 import \
+    nnUNetTrainer_DASegOrd0_NoMirroring
+from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_chunkedLoss import ChunkedLossMixin
+from nnunetv2.training.nnUNetTrainer.variants.validation.nnUNetTrainer_streamingValidation import \
+    StreamingValidationMixin
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_DASegOrd0_NoMirroring_SV(
+        StreamingValidationMixin, ChunkedLossMixin, nnUNetTrainer_DASegOrd0_NoMirroring,
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance):
+    """
+    PGPS (Performance) with the many-class recipe of nnUNetTrainer_DASegOrd0_NoMirroring_SV
+    (documentation/how-to/run-inference-streaming.md): segmentation resampled with order 0 in the spatial
+    augmentation, no mirroring, batch-chunked loss, streaming final validation.
+    The PGPS curriculum (run_training, initialize) is unchanged: the recipe only touches augmentation, mirroring, the
+    loss classes and the final validation, which run_training reaches with the original patch size restored.
+    """

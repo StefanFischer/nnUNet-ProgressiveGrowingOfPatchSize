@@ -39,8 +39,13 @@ from batchgenerators.utilities.file_and_folder_operations import join, save_json
 
 from nnunetv2.training.dataloading.data_loader import nnUNetDataLoader
 from nnunetv2.training.dataloading.nnunet_dataset import infer_dataset_class
+from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerDAOrd0 import \
+    nnUNetTrainer_DASegOrd0_NoMirroring
+from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_chunkedLoss import ChunkedLossMixin
 from nnunetv2.training.nnUNetTrainer.variants.sampling.nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance import \
     nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance
+from nnunetv2.training.nnUNetTrainer.variants.validation.nnUNetTrainer_streamingValidation import \
+    StreamingValidationMixin
 from nnunetv2.utilities.default_n_proc_DA import get_allowed_n_proc_DA
 
 ClassKey = Union[int, Tuple[int, ...]]
@@ -427,3 +432,13 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware_NoMirroring(
         _NoMirroringMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware):
     """PGPS + class-aware sampling for TotalSegmentator: no mirroring."""
     pass
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware_DASegOrd0_NoMirroring_SV(
+        StreamingValidationMixin, ChunkedLossMixin, nnUNetTrainer_DASegOrd0_NoMirroring,
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware):
+    """
+    PGPS + class-aware sampling with the many-class recipe of nnUNetTrainer_DASegOrd0_NoMirroring_SV
+    (documentation/how-to/run-inference-streaming.md): segmentation resampled with order 0 in the spatial
+    augmentation, no mirroring, batch-chunked loss, streaming final validation.
+    """
