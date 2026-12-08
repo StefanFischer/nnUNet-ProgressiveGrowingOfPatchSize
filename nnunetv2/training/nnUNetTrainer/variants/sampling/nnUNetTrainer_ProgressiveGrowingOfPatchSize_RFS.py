@@ -442,3 +442,11 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware_DASegOrd0_NoMirrori
     (documentation/how-to/run-inference-streaming.md): segmentation resampled with order 0 in the spatial
     augmentation, no mirroring, batch-chunked loss, streaming final validation.
     """
+
+
+from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_pairedBatchDice import PairedBatchDiceMixin
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware_DASegOrd0_NoMirroring_PairedBatchDice_SV(
+        PairedBatchDiceMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_ClassAware_DASegOrd0_NoMirroring_SV):
+    """Many-class PGPS + class-aware sampling with the paired batch Dice (see the Performance variant)."""
