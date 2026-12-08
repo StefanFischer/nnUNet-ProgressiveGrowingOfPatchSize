@@ -797,8 +797,8 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_DASegOrd0_NoMirror
 from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_pairedBatchDice import PairedBatchDiceMixin
 
 
-class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_PairedBatchDice_1Percent(
-        PairedBatchDiceMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_1Percent):
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_PairedBatchDice(
+        PairedBatchDiceMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance):
     """Many-class PGPS with the paired batch Dice: each (random, foreground) pair gets nnU-Net's batch-size-2 batch
     Dice, and the pairs are averaged, so large objects do not dominate the large PGPS batches."""
 
