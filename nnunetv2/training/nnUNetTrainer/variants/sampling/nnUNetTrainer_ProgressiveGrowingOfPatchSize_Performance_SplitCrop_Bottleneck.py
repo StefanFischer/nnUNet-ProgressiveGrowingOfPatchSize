@@ -284,3 +284,20 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_NoWDGate
 class nnUNetTrainer_NormLog_WDProxy_1Percent(_OnePercentWDProxyMixin, nnUNetTrainer_NormLog):
     """Control: plain nnU-Net under the same proxy."""
     pass
+
+
+from nnunetv2.training.nnUNetTrainer.variants.sampling.nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency import \
+    nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NoWDGates(
+        _NoWeightDecayMixin, _StageNormLogMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency):
+    """PGPS-Efficiency without weight decay on the gates of the plain U-Net (the norms' gamma / beta and the decoder's
+    transposed convs); the conv weights keep their weight decay. Full length: 250 iterations x 1000 epochs."""
+    no_wd_scope = 'gates'
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NormLog(
+        _StageNormLogMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency):
+    """Baseline for _Efficiency_NoWDGates: plain PGPS-Efficiency, with the same stage norm log."""
+    pass
