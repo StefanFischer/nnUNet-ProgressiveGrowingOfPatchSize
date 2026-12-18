@@ -1696,3 +1696,14 @@ class nnUNetTrainer(object):
         if exit_now and not self.exit_training_flag:
             self.print_to_log_file("Another rank received a termination signal.")
         return exit_now
+
+
+class nnUNetTrainer_1Percent(
+        nnUNetTrainer):
+    """10 % of the training iterations (25 per epoch, 1000 epochs, same curriculum), as
+    nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_10Percent"""
+    def __init__(self, plans: dict, configuration: str, fold: int, dataset_json: dict,
+                 device: torch.device = torch.device('cuda')):
+        super().__init__(plans, configuration, fold, dataset_json, device)
+        self.num_iterations_per_epoch = 3
+        self.num_val_iterations_per_epoch = 1

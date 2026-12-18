@@ -122,6 +122,9 @@ def _verify_spatial_size(size: list[int]) -> None:
 F._verify_spatial_size = _verify_spatial_size
 
 class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
+    # first patch size of the curriculum. None: the minimal processable patch size (2 ** num_pool per axis). Otherwise
+    # a multiple of that size per axis, at most the plans' patch size; it then grows in the same minimal steps
+    start_patch_size = None
 
     def initialize(self):
         if not self.was_initialized:
@@ -219,15 +222,24 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
             bs = int(max_vox / cur_vox)
             return bs
 
-        cur_patch_size = self.min_patch_size
-        patch_size_increment = cur_patch_size
+        patch_size_increment = self.min_patch_size
         max_patch_size = self.original_patch_size
+        if self.start_patch_size is None:
+            cur_patch_size = self.min_patch_size
+        else:
+            cur_patch_size = np.array(self.start_patch_size)
+            if len(cur_patch_size) != 3 or np.any(cur_patch_size % patch_size_increment != 0) or \
+                    np.any(cur_patch_size > np.array(max_patch_size)) or np.any(cur_patch_size < 1):
+                raise ValueError(f'start_patch_size {cur_patch_size.tolist()} must be a multiple of the minimal patch '
+                                 f'size {np.array(patch_size_increment).tolist()} per axis and at most the patch size '
+                                 f'{list(max_patch_size)}')
         patch_sizes = [cur_patch_size]
         batch_sizes = [compute_batch_size(cur_patch_size, max_patch_size)]
-        patch_size_state = np.ones(3)
+        # axes that already start at the final size do not grow
+        patch_size_state = np.where(np.array(cur_patch_size) >= np.array(max_patch_size), 1000, 1).astype(float)
 
         # Increase the patch size such that smallest patch size dimension (numerical value) is increased first. This usually results in a higher average batchsize than increasing it naively (x>y>z>x>y>z...)
-        while True:
+        while np.any(patch_size_state == 1):
             # first increase axis with lowest value
             i = np.argmin((cur_patch_size + patch_size_increment) * patch_size_state)
             add = np.zeros(3)
@@ -240,8 +252,6 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
             batch_sizes.append(int(bs))
             patch_sizes.append(cur_patch_size.astype(int))
             print(cur_patch_size)
-            if np.sum(np.where(patch_size_state == 1, 1, 0)) == 0:
-                break
         self.batch_sizes = batch_sizes
         self.patch_sizes = patch_sizes
 
@@ -806,8 +816,29 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_PairedBatchDice(
 from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_presentClassDice import PresentClassDiceMixin
 
 
-class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_PresentClassDice(
-        PresentClassDiceMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance):
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_PresentClassDice_1Percent(
+        PresentClassDiceMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_1Percent):
     """PGPS (Performance) with the Dice averaged over the classes present in the ground truth only
     (classes='present' of mmsegmentation's Lovasz loss), so that the Dice weight of the present classes does not
     shrink with the number of absent classes in the small-patch stages. batch_dice from the plans, CE unchanged."""
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_Start16x64x64(
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance):
+    """
+    PGPS (Performance) starting at a 16 x 64 x 64 patch instead of the minimal processable one. Made for BTCV
+    (Dataset011, patch size 48 x 192 x 192, pooling [3, 5, 5]: minimal patch and step 8 x 32 x 32): the curriculum
+    skips the stages below 16 x 64 x 64 and grows from there in the usual steps, so it has fewer stages and each stage
+    gets more epochs. The batch size per stage follows the same voxel budget (start: batch size 54).
+    """
+    start_patch_size = (16, 64, 64)
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_Start16x64x64_1Percent(
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_Start16x64x64):
+    """Short debug run, as nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_1Percent."""
+    def __init__(self, plans: dict, configuration: str, fold: int, dataset_json: dict,
+                 device: torch.device = torch.device('cuda')):
+        super().__init__(plans, configuration, fold, dataset_json, device)
+        self.num_iterations_per_epoch = 3
+        self.num_val_iterations_per_epoch = 1
