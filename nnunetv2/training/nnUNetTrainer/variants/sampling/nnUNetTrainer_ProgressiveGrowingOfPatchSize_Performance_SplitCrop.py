@@ -8,7 +8,9 @@ batch size, 2 by default), k = ceil(B / original_batch_size) consecutive patches
 patient j // k; the last patient gets the remainder). Patients alternate between exclusively foreground and exclusively
 random patches, starting with foreground: with the default batch size of 2, one patient gives only foreground crops and
 the other only random crops. Starting with foreground means that an uneven batch size gives one more foreground than
-random crop (e.g. B = 5: 3 foreground, 2 random). The release started with random instead. Every patient is loaded once per batch, which also keeps dataloading cheap for the
+random crop (e.g. B = 5: 3 foreground, 2 random). The release started with random instead. The _Balanced trainers
+alternate from batch to batch instead (3 + 2, then 2 + 3, ...), which keeps the foreground share at 50% on average at
+every stage. Every patient is loaded once per batch, which also keeps dataloading cheap for the
 large batches of the early stages.
 
   * at the final stage (B = original_batch_size, k = 1) this is nnU-Net's batch: one foreground and one random patch
@@ -59,18 +61,28 @@ class nnUNetDataLoaderSplitCrop(nnUNetDataLoader):
     nnUNetDataLoader with split-crop batches (module docstring): ceil(batch_size / crops_per_volume) patients with
     crops_per_volume = ceil(batch_size / original_batch_size) consecutive patches each, patients alternating between
     only foreground (even patient index) and only random patches (odd patient index).
+
+    balance_uneven=True alternates which kind the first patient gets from batch to batch: foreground in the 1st, 3rd,
+    ... batch, random in the 2nd, 4th, ... An uneven batch (e.g. B = 5) then has 3 foreground + 2 random patches and
+    the next one 2 + 3, so the foreground share is 50% on average at every stage, as at the final stage (B = 2). A batch
+    that is already balanced keeps its counts; only the roles of its patients swap. Every worker of the multithreaded
+    augmenter has its own copy of the loader, so the alternation is per worker, offset by thread_id so that neighbouring
+    workers start with opposite kinds.
     """
-    def __init__(self, *args, original_batch_size: int = 2, **kwargs):
+    def __init__(self, *args, original_batch_size: int = 2, balance_uneven: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         if original_batch_size < 1:
             raise ValueError(f'original_batch_size must be >= 1, got {original_batch_size}')
         self.original_batch_size = original_batch_size
         self.crops_per_volume = ceil(self.batch_size / original_batch_size)
+        self.balance_uneven = balance_uneven
+        self._first_patient_fg = True
+        self._num_batches_generated = 0
         # the patient decides, not the position in the batch: replaces nnU-Net's (probabilistic) oversampling
         self.get_do_oversample = self._split_crop_force_fg
 
     def _split_crop_force_fg(self, sample_idx: int) -> bool:
-        return (sample_idx // self.crops_per_volume) % 2 == 0
+        return ((sample_idx // self.crops_per_volume) % 2 == 0) == self._first_patient_fg
 
     def get_indices(self):
         # one case per patient (drawn as nnU-Net draws cases), repeated for each of its patches
@@ -79,6 +91,9 @@ class nnUNetDataLoaderSplitCrop(nnUNetDataLoader):
         return [cases[j // self.crops_per_volume] for j in range(self.batch_size)]
 
     def generate_train_batch(self):
+        if self.balance_uneven:
+            self._first_patient_fg = (self._num_batches_generated + self.thread_id) % 2 == 0
+            self._num_batches_generated += 1
         dataset = self._data
         self._data = _ReuseConsecutiveCase(dataset)
         try:
@@ -90,6 +105,9 @@ class nnUNetDataLoaderSplitCrop(nnUNetDataLoader):
 class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop(
         _nnUNetTrainer_ProgressiveGrowingOfPatchSize_TrainSampling):
     """PGPS (Performance) with split-crop batch creation as in the journal article (module docstring)."""
+    # see nnUNetDataLoaderSplitCrop; True in the _Balanced trainers
+    split_crop_balance_uneven = False
+
     def _get_train_dataloader(self, dataset_tr, initial_patch_size, transforms) -> nnUNetDataLoader:
         return nnUNetDataLoaderSplitCrop(dataset_tr, self.batch_size,
                                          initial_patch_size,
@@ -98,7 +116,8 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop(
                                          oversample_foreground_percent=self.oversample_foreground_percent,
                                          sampling_probabilities=None, pad_sides=None, transforms=transforms,
                                          probabilistic_oversampling=self.probabilistic_oversampling,
-                                         original_batch_size=self.original_batch_size)
+                                         original_batch_size=self.original_batch_size,
+                                         balance_uneven=self.split_crop_balance_uneven)
 
 
 class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_1Percent(
@@ -118,6 +137,26 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_10Percen
         super().__init__(plans, configuration, fold, dataset_json, device)
         self.num_iterations_per_epoch = 25
         self.num_val_iterations_per_epoch = 1
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_Balanced(
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop):
+    """
+    Split-crop with a 50% foreground share at every stage: an uneven batch alternates from batch to batch between one
+    more foreground and one more random patch (balance_uneven of nnUNetDataLoaderSplitCrop). Plain split-crop always
+    gives the extra patch to the foreground patient.
+    """
+    split_crop_balance_uneven = True
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_Balanced_1Percent(
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_1Percent):
+    split_crop_balance_uneven = True
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_Balanced_10Percent(
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_10Percent):
+    split_crop_balance_uneven = True
 
 """
 Split-crop with a manually defined first patch size (start_patch_size of

@@ -214,9 +214,14 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(nnUNetTrainer):
             # case of continuing network training
             print("continue training: from epoch: " + str(self.current_epoch))
 
-            for completed_epoch in range(self.current_epoch):
-                if ((completed_epoch % int(self.num_epochs / num_stages)) == 0):
+            # Reproduce the stage a run from scratch has at this epoch. Epoch 0 starts stage 0 without an
+            # increment (see the `not self.initialized` branch below), and a boundary at current_epoch itself is
+            # handled by the `elif` in the epoch loop, so only boundaries in [1, current_epoch) count here.
+            epochs_per_stage = int(self.num_epochs / num_stages)
+            for completed_epoch in range(1, self.current_epoch):
+                if ((completed_epoch % epochs_per_stage) == 0):
                     self.stage = self.stage + 1
+            self.stage = min(self.stage, len(self.patch_sizes) - 1)
 
             print("continue with stage: " + str(self.stage))
             # increase patch size in minimal possible steps, for each patchsize-phase same number of epochs
