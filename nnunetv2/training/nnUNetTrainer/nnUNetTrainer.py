@@ -227,7 +227,9 @@ class nnUNetTrainer(object):
         self.log_file = join(self.output_folder, "training_log_%d_%d_%d_%02.0d_%02.0d_%02.0d.txt" %
                              (timestamp.year, timestamp.month, timestamp.day, timestamp.hour, timestamp.minute,
                               timestamp.second))
-        self.logger = MetaLogger(self.output_folder, continue_training)
+        # every rank keeps the local logger (EMA pseudo Dice, checkpoints); external loggers such as W&B only on global
+        # rank 0, otherwise each GPU starts its own run and a rank can delete <fold>/wandb while another writes there
+        self.logger = MetaLogger(self.output_folder, continue_training, external_loggers=self.global_rank == 0)
         self.logger.update_config(logger_config)
 
         ### placeholders
@@ -551,7 +553,7 @@ class nnUNetTrainer(object):
             # graph lets inductor share that work and AOTAutograd recompute instead of saving (-35 % peak VRAM and
             # 1.65x faster for the loss at 119 classes / 160^3). The dice term is bit-identical; the CE's log_softmax
             # runs in fp32 instead of the fp16 of eager autocast, which is closer to an fp64 reference. Measurements and
-            # the Dice check against the previous wiring: documentation/changelog.md.
+            # the Dice check against the previous wiring: documentation/changes-for-custom-trainers.md.
             set_default_inductor_cache_dir()
             loss = torch.compile(loss)
 

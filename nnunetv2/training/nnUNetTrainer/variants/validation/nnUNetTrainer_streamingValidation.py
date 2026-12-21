@@ -26,6 +26,10 @@ read the .npz files of the stock validation (AssertionError).
 
 The trainers at the end of this file:
   * nnUNetTrainer_SV: nnUNetTrainer with streaming validation.
+  * nnUNetTrainer_onlyMirror01_SV: nnUNetTrainer_onlyMirror01 (no mirroring along axis 2, for datasets with
+    left/right labels on that axis) with streaming validation; the validation mirrors along axes 0 and 1 only.
+  * nnUNetTrainer_onlyMirror01_SV_noSmooth: nnUNetTrainer_onlyMirror01_SV with the Dice smoothing term of the loss set
+    to 0 (loss of nnUNetTrainerDiceCELoss_noSmooth).
   * nnUNetTrainer_2000epochs_NoMirroring_SV: 2000 epochs without mirroring, stock augmentation.
   * nnUNetTrainer_DASegOrd0_NoMirroring_SV and its 2000 / 5000 epoch versions: a recipe for datasets with many classes.
     nnUNetTrainer_DASegOrd0_NoMirroring resamples the segmentation with order 0 in the spatial augmentation (the
@@ -50,6 +54,9 @@ from nnunetv2.inference.streaming_pipeline import write_segmentation
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerDAOrd0 import \
     nnUNetTrainer_DASegOrd0_NoMirroring
+from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerNoMirroring import \
+    nnUNetTrainer_onlyMirror01
+from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainerDiceLoss import nnUNetTrainerDiceCELoss_noSmooth
 from nnunetv2.training.nnUNetTrainer.variants.loss.nnUNetTrainer_chunkedLoss import ChunkedLossMixin
 from nnunetv2.training.nnUNetTrainer.variants.training_length.nnUNetTrainer_Xepochs_NoMirroring import \
     nnUNetTrainer_2000epochs_NoMirroring
@@ -289,6 +296,16 @@ class StreamingValidationMixin:
 # ----------------------------------------------------------------------------------------------------------------------
 class nnUNetTrainer_SV(StreamingValidationMixin, nnUNetTrainer):
     """nnUNetTrainer with streaming final validation."""
+
+
+class nnUNetTrainer_onlyMirror01_SV(StreamingValidationMixin, nnUNetTrainer_onlyMirror01):
+    """nnUNetTrainer_onlyMirror01 with streaming final validation (test-time mirroring along axes 0 and 1 only)."""
+
+
+class nnUNetTrainer_onlyMirror01_SV_noSmooth(StreamingValidationMixin, nnUNetTrainerDiceCELoss_noSmooth,
+                                             nnUNetTrainer_onlyMirror01):
+    """nnUNetTrainer_onlyMirror01_SV with the Dice smoothing term of the loss set to 0 (loss from
+    nnUNetTrainerDiceCELoss_noSmooth, everything else from nnUNetTrainer_onlyMirror01_SV)."""
 
 
 class nnUNetTrainer_2000epochs_NoMirroring_SV(StreamingValidationMixin, nnUNetTrainer_2000epochs_NoMirroring):
