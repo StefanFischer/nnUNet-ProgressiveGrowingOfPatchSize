@@ -2,24 +2,19 @@
 ############################## PGPS-curricula comment ##############################
 PGPS (Performance) with the dataloader of the published version
 (https://github.com/StefanFischer/nnUNet-ProgressiveGrowingOfPatchSize/releases/tag/v2.6.2, commit 1e5ddbab):
-nnUNetDataLoader and get_dataloaders of nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance.py, copied and changed
-only where nnU-Net 2.9.0 has a different interface. Every such change is marked with "2.9.0:".
+generate_train_batch of its nnUNetDataLoader and its get_dataloaders, on top of nnU-Net 2.9.0's nnUNetDataLoader.
 
-  * load_case returns (data, seg, seg_prev) without the properties; the foreground locations are no longer in
-    properties['class_locations'] but in dataset.foreground_locations (eligible_classes(identifier) and
-    sample(identifier, class), coordinates without the channel axis). get_bbox therefore gets the identifier of the
-    loaded patient instead of class_locations.
-  * the class key for annotated voxels comes from the label manager (label_manager.annotated_classes_key), so that it
-    matches the keys of the foreground location store.
-
-Everything else is the release's code: split-crop with the first patient giving random patches (B = 5: 3 random +
-2 foreground), foreground patches centered on the foreground voxel and clamped only at the lower bound, the patient
-loaded once and its foreground classes reused for its further crops (old_crop), the same loader for validation
-(B = 2: one random and one foreground patch), and the transforms applied per sample under threadpool_limits(1).
+generate_train_batch is the release's, changed only where 2.9.0 has a different interface (marked "2.9.0:"):
+load_case returns (data, seg, seg_prev) without the properties, and get_bbox takes the identifier of the loaded
+patient (get_bbox(identifier, data_shape, force_fg)) instead of its class_locations, without old_crop. So the batch is
+built as in the release: split-crop with the first patient giving random patches (B = 5: 3 random + 2 foreground),
+each patient loaded once, the transforms applied per sample under threadpool_limits(1), and the same loader for
+validation (B = 2: one random and one foreground patch). Everything else of the loader is nnU-Net 2.9.0's: patch
+placement (foreground patches centered on the foreground voxel without clamping), foreground locations from
+dataset.foreground_locations, 2D handling. get_dataloaders is the release's, unchanged except for the class name.
 The training loop, curriculum, loss and optimizer are those of this branch's
 nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance.
 """
-import warnings
 from typing import Union, Tuple, List
 
 import numpy as np
@@ -29,7 +24,7 @@ from batchgenerators.dataloading.nondet_multi_threaded_augmenter import NonDetMu
 from batchgenerators.dataloading.single_threaded_augmenter import SingleThreadedAugmenter
 from threadpoolctl import threadpool_limits
 
-from nnunetv2.training.dataloading.data_loader import DataLoader
+from nnunetv2.training.dataloading.data_loader import nnUNetDataLoader
 from nnunetv2.training.dataloading.nnunet_dataset import nnUNetBaseDataset, infer_dataset_class
 from nnunetv2.training.nnUNetTrainer.variants.sampling.nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance import \
     nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance
@@ -37,8 +32,11 @@ from nnunetv2.utilities.default_n_proc_DA import get_allowed_n_proc_DA
 from nnunetv2.utilities.label_handling.label_handling import LabelManager
 
 
-class nnUNetDataLoaderPGPSRelease(DataLoader):
-    """nnUNetDataLoader of the published PGPS version (module docstring)."""
+class nnUNetDataLoaderPGPSRelease(nnUNetDataLoader):
+    """
+    nnU-Net 2.9.0's nnUNetDataLoader with the generate_train_batch of the published PGPS version (module docstring).
+    Everything else (patch placement in get_bbox, oversampling, 2D handling) is nnU-Net's.
+    """
     def __init__(self,
                  data: nnUNetBaseDataset,
                  batch_size: int,
@@ -51,56 +49,17 @@ class nnUNetDataLoaderPGPSRelease(DataLoader):
                  pad_sides: Union[List[int], Tuple[int, ...]] = None,
                  probabilistic_oversampling: bool = False,
                  transforms=None):
-        """
-        If we get a 2D patch size, make it pseudo 3D and remember to remove the singleton dimension before
-        returning the batch
-        """
-        super().__init__(data, batch_size, 1, None, True,
-                         False, True, sampling_probabilities)
-
-        if len(patch_size) == 2:
-            final_patch_size = (1, *patch_size)
-            patch_size = (1, *patch_size)
-            self.patch_size_was_2d = True
-        else:
-            self.patch_size_was_2d = False
-
-        # this is used by DataLoader for sampling train cases!
-        self.indices = data.identifiers
-
-        self.oversample_foreground_percent = oversample_foreground_percent
-        self.final_patch_size = final_patch_size
-        self.patch_size = patch_size
+        # the release's signature (original_batch_size third), so that get_dataloaders stays the release's
+        super().__init__(data, batch_size, patch_size, final_patch_size, label_manager,
+                         oversample_foreground_percent=oversample_foreground_percent,
+                         sampling_probabilities=sampling_probabilities, pad_sides=pad_sides,
+                         probabilistic_oversampling=probabilistic_oversampling, transforms=transforms)
+        # used by the release's generate_train_batch
         self.original_batch_size = original_batch_size
-        # need_to_pad denotes by how much we need to pad the data so that if we sample a patch of size final_patch_size
-        # (which is what the network will get) these patches will also cover the border of the images
-        self.need_to_pad = (np.array(patch_size) - np.array(final_patch_size)).astype(int)
-        if pad_sides is not None:
-            if self.patch_size_was_2d:
-                pad_sides = (0, *pad_sides)
-            for d in range(len(self.need_to_pad)):
-                self.need_to_pad[d] += pad_sides[d]
-        self.num_channels = None
-        self.pad_sides = pad_sides
         self.data_shape, self.seg_shape = self.determine_shapes()
-        self.sampling_probabilities = sampling_probabilities
-        # 2.9.0: the key of the foreground location store (release: tuple([-1] + label_manager.all_labels))
-        self.annotated_classes_key = label_manager.annotated_classes_key
-        self.has_ignore = label_manager.has_ignore_label
-        self.get_do_oversample = self._oversample_last_XX_percent if not probabilistic_oversampling \
-            else self._probabilistic_oversampling
-        self.transforms = transforms
-
-    def _oversample_last_XX_percent(self, sample_idx: int) -> bool:
-        """
-        determines whether sample sample_idx in a minibatch needs to be guaranteed foreground
-        """
-        return not sample_idx < round(self.batch_size * (1 - self.oversample_foreground_percent))
-
-    def _probabilistic_oversampling(self, sample_idx: int) -> bool:
-        return np.random.uniform() < self.oversample_foreground_percent
 
     def determine_shapes(self):
+        # the release's; nnU-Net 2.9.0 no longer has it, but generate_train_batch preallocates with these shapes
         # load one case
         # 2.9.0: load_case returns no properties
         data, seg, seg_prev = self._data.load_case(self._data.identifiers[0])
@@ -112,83 +71,6 @@ class nnUNetDataLoaderPGPSRelease(DataLoader):
             channels_seg += 1
         seg_shape = (self.batch_size, channels_seg, *self.patch_size)
         return data_shape, seg_shape
-
-    # 2.9.0: identifier (of the loaded patient) instead of class_locations; the locations come from
-    # self._data.foreground_locations
-    def get_bbox(self, data_shape: np.ndarray, force_fg: bool, identifier: str,
-                 overwrite_class: Union[int, Tuple[int, ...]] = None, verbose: bool = False, old_crop: bool = False):
-        # in dataloader 2d we need to select the slice prior to this and also modify the class_locations to only have
-        # locations for the given slice
-        need_to_pad = self.need_to_pad.copy()
-        dim = len(data_shape)
-        fg_locations = self._data.foreground_locations  # 2.9.0
-
-        for d in range(dim):
-            # if case_all_data.shape + need_to_pad is still < patch size we need to pad more! We pad on both sides
-            # always
-            if need_to_pad[d] + data_shape[d] < self.patch_size[d]:
-                need_to_pad[d] = self.patch_size[d] - data_shape[d]
-
-        # we can now choose the bbox from -need_to_pad // 2 to shape - patch_size + need_to_pad // 2. Here we
-        # define what the upper and lower bound can be to then sample form them with np.random.randint
-        lbs = [- need_to_pad[i] // 2 for i in range(dim)]
-        ubs = [data_shape[i] + need_to_pad[i] // 2 + need_to_pad[i] % 2 - self.patch_size[i] for i in range(dim)]
-
-        # if not force_fg then we can just sample the bbox randomly from lb and ub. Else we need to make sure we get
-        # at least one of the foreground classes in the patch
-        if not force_fg and not self.has_ignore:
-            bbox_lbs = [np.random.randint(lbs[i], ubs[i] + 1) for i in range(dim)]
-        else:
-            if not force_fg and self.has_ignore:
-                selected_class = self.annotated_classes_key
-                # 2.9.0: release: len(class_locations[selected_class]) == 0
-                if selected_class not in fg_locations.eligible_classes(identifier):
-                    # no annotated pixels in this case. Not good. But we can hardly skip it here
-                    warnings.warn('Warning! No annotated pixels in image!')
-                    selected_class = None
-            elif force_fg:
-                if overwrite_class is not None:
-                    assert overwrite_class in fg_locations.class_keys, 'desired class ("overwrite_class") does not ' \
-                                                                       'have class_locations (missing key)'
-                # this saves us a np.unique. Preprocessing already did that for all cases. Neat.
-                # class_locations keys can also be tuple
-                if not old_crop:
-                    # 2.9.0: release: [i for i in class_locations.keys() if len(class_locations[i]) > 0]
-                    self.eligible_classes_or_regions = list(fg_locations.eligible_classes(identifier))
-
-                # if we have annotated_classes_key locations and other classes are present, remove the annotated_classes_key from the list
-                # strange formulation needed to circumvent
-                # ValueError: The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()
-                tmp = [i == self.annotated_classes_key if isinstance(i, tuple) else False for i in self.eligible_classes_or_regions]
-                if any(tmp):
-                    if len(self.eligible_classes_or_regions) > 1:
-                        self.eligible_classes_or_regions.pop(np.where(tmp)[0][0])
-
-                if len(self.eligible_classes_or_regions) == 0:
-                    # this only happens if some image does not contain foreground voxels at all
-                    selected_class = None
-                    if verbose:
-                        print('case does not contain any foreground classes')
-                else:
-                    selected_class = self.eligible_classes_or_regions[np.random.choice(len(self.eligible_classes_or_regions))] if \
-                        (overwrite_class is None or (overwrite_class not in self.eligible_classes_or_regions)) else overwrite_class
-            else:
-                raise RuntimeError('lol what!?')
-
-            if selected_class is not None:
-                # 2.9.0: release: class_locations[selected_class][np.random.choice(len(...))], a uniformly drawn voxel
-                # with the channel axis first. sample() draws uniformly as well, without the channel axis
-                selected_voxel = fg_locations.sample(identifier, selected_class)
-                # selected voxel is center voxel. Subtract half the patch size to get lower bbox voxel.
-                # Make sure it is within the bounds of lb and ub
-                bbox_lbs = [max(lbs[i], selected_voxel[i] - self.patch_size[i] // 2) for i in range(dim)]  # 2.9.0: [i] instead of [i + 1]
-            else:
-                # If the image does not contain any foreground classes, we fall back to random cropping
-                bbox_lbs = [np.random.randint(lbs[i], ubs[i] + 1) for i in range(dim)]
-
-        bbox_ubs = [bbox_lbs[i] + self.patch_size[i] for i in range(dim)]
-
-        return bbox_lbs, bbox_ubs
 
     def generate_train_batch(self):
         selected_keys = self.get_indices()
@@ -235,7 +117,9 @@ class nnUNetDataLoaderPGPSRelease(DataLoader):
             # self._data.load_case(i) (see nnUNetDataset.load_case)
             shape = data.shape[1:]
 
-            bbox_lbs, bbox_ubs = self.get_bbox(shape, force_fg, loaded_identifier, old_crop=old_crop)  # 2.9.0: identifier
+            # 2.9.0: get_bbox(identifier, data_shape, force_fg); it has no old_crop and determines the foreground classes
+            # of the (same) patient again
+            bbox_lbs, bbox_ubs = self.get_bbox(loaded_identifier, shape, force_fg)
             bbox = [[i, j] for i, j in zip(bbox_lbs, bbox_ubs)]
 
             # use ACVL utils for that. Cleaner.
