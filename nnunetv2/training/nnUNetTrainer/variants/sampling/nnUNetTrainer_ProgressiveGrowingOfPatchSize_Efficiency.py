@@ -67,7 +67,11 @@ F._verify_spatial_size = _verify_spatial_size
 
 
 
-class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(nnUNetTrainer):
+from nnunetv2.training.nnUNetTrainer.variants.sampling.nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance import \
+    _PGPSDataloaderShutdownMixin, _finish_augmenter
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(_PGPSDataloaderShutdownMixin, nnUNetTrainer):
     # first patch size of the curriculum. None: the minimal processable patch size (2 ** num_pool per axis). Otherwise
     # a multiple of that size per axis, at most the plans' patch size; it then grows in the same minimal steps
     start_patch_size = None
@@ -234,6 +238,8 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(nnUNetTrainer):
 
             self.configuration_manager.set_batch_size(self.batch_size)
             self.print_to_log_file('New Batch Size : ' + str(self.batch_size))
+            _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+            _finish_augmenter(getattr(self, 'dataloader_val_max_patch_size', None))
             self.dataloader_train_cur_patch_size, self.dataloader_val_max_patch_size = self.get_dataloaders()
 
             self.initialized = True
@@ -250,13 +256,17 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(nnUNetTrainer):
                 self.batch_size = self.batch_sizes[self.stage]
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.print_to_log_file('Current batchsize : ' + str(self.batch_size))
-                self.dataloader_train_cur_patch_size, _ = self.get_dataloaders()
+                _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+                self.dataloader_train_cur_patch_size, unused_val_loader = self.get_dataloaders()
+                _finish_augmenter(unused_val_loader)
                 # Maximal Patch Size Validation
                 self.patch_size = self.original_patch_size
                 self.configuration_manager.set_patch_size(self.patch_size)
                 self.batch_size = self.original_batch_size
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.dataloader_train_max_patch_size, self.dataloader_val_max_patch_size = self.get_dataloaders()
+                # the max-patch-size train loader is never iterated: do not keep its workers alive
+                _finish_augmenter(self.dataloader_train_max_patch_size)
                 self.initialized = True
 
                 self.patch_size = self.min_patch_size
@@ -281,7 +291,9 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(nnUNetTrainer):
 
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.print_to_log_file('New Batch Size : ' + str(self.batch_size))
-                self.dataloader_train_cur_patch_size, _ = self.get_dataloaders()
+                _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+                self.dataloader_train_cur_patch_size, unused_val_loader = self.get_dataloaders()
+                _finish_augmenter(unused_val_loader)
 
             # training process: train on progressive patchsize
             self.on_epoch_start()
@@ -325,6 +337,30 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency(nnUNetTrainer):
         self.weight_decay = 3e-5
         self.num_iterations_per_epoch = 250
         self.num_val_iterations_per_epoch = 50
+        self.num_epochs = 1000
+        self.current_epoch = 0
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_1Percent(nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency):
+    def __init__(self, plans: dict, configuration: str, fold: int, dataset_json: dict,
+                 device: torch.device = torch.device('cuda')):
+        # this potentially can help handling very large numbers of files opened. could be helpful for extremely large batch sizes (>1000)
+        os.environ["nnUNet_keep_files_open"] = "True"
+
+        super().__init__(plans, configuration, fold, dataset_json, device)
+
+        # original value of oversample_foreground_percent=0.33 is overwritten to 0.5, as nnU-Net falls back to a oversample_foreground_percent=0.5 for batchsize=2 (one forced foreground patch and one random/background patch)
+        # to ensure a smooth class balance trajectory, we keep it oversample_foreground_percent=0.5 throughout the whole training
+        # set after super().__init__(), which resets it to 0.33
+        self.oversample_foreground_percent = 0.5
+
+        self.original_patch_size = self.configuration_manager.patch_size
+        self.original_batch_size = self.configuration_manager.batch_size
+
+        ### Some hyperparameters for you to fiddle with
+        self.initial_lr = 1e-2
+        self.weight_decay = 3e-5
+        self.num_iterations_per_epoch = 3
+        self.num_val_iterations_per_epoch = 1
         self.num_epochs = 1000
         self.current_epoch = 0
 
@@ -395,3 +431,26 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_Start16x64x64_1Perc
         super().__init__(plans, configuration, fold, dataset_json, device)
         self.num_iterations_per_epoch = 3
         self.num_val_iterations_per_epoch = 1
+
+
+
+from nnunetv2.training.nnUNetTrainer.variants.network_architecture.nnUNetTrainer_LayerNorm import FullLayerNormMixin
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_FullLayerNorm(
+        FullLayerNormMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency):
+    """
+    PGPS (Efficiency) with full LayerNorm (over channels and voxels of each sample) instead of InstanceNorm
+    (nnUNetTrainer_LayerNorm.py): the 1 x 1 x 1 bottleneck of the smallest patches still has C values per statistic.
+    Baseline: nnUNetTrainer_FullLayerNorm.
+    """
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_FullLayerNorm_1Percent(
+        FullLayerNormMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_1Percent):
+    """Short debug run of nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_FullLayerNorm."""
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_FullLayerNorm_10Percent(
+        FullLayerNormMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_10Percent):
+    """10 % run of nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_FullLayerNorm."""

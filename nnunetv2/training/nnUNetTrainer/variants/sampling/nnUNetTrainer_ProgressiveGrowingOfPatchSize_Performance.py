@@ -1,3 +1,4 @@
+import contextlib
 import inspect
 import multiprocessing
 import os
@@ -121,7 +122,28 @@ def _verify_spatial_size(size: list[int]) -> None:
 
 F._verify_spatial_size = _verify_spatial_size
 
-class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
+def _finish_augmenter(dl):
+    """Stops the worker processes of a multi-threaded augmenter. Safe to call twice and on None/single-threaded."""
+    if isinstance(dl, (NonDetMultiThreadedAugmenter, MultiThreadedAugmenter)):
+        with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f):
+            dl._finish()
+
+
+class _PGPSDataloaderShutdownMixin(object):
+    """
+    PGPS keeps its own augmenters (dataloader_train_cur_patch_size, dataloader_val_max_patch_size, ...) next to
+    nnU-Net's dataloader_train/val. nnUNetTrainer._shutdown_dataloaders only stops the latter, so the PGPS workers were
+    killed at interpreter exit under their results threads, which then printed "One or more background workers are no
+    longer alive" after the final validation. Stop them as well.
+    """
+    def _shutdown_dataloaders(self):
+        super()._shutdown_dataloaders()
+        for name in ('dataloader_train_cur_patch_size', 'dataloader_train_max_patch_size',
+                     'dataloader_val_max_patch_size'):
+            _finish_augmenter(getattr(self, name, None))
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(_PGPSDataloaderShutdownMixin, nnUNetTrainer):
     # first patch size of the curriculum. None: the minimal processable patch size (2 ** num_pool per axis). Otherwise
     # a multiple of that size per axis, at most the plans' patch size; it then grows in the same minimal steps
     start_patch_size = None
@@ -332,6 +354,8 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
 
             self.configuration_manager.set_batch_size(self.batch_size)
             self.print_to_log_file('New Batch Size : ' + str(self.batch_size))
+            _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+            _finish_augmenter(getattr(self, 'dataloader_val_max_patch_size', None))
             self.dataloader_train_cur_patch_size, self.dataloader_val_max_patch_size = self.get_dataloaders()
 
             self.initialized = True
@@ -348,13 +372,17 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
                 self.batch_size = self.batch_sizes[self.stage]
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.print_to_log_file('Current batchsize : ' + str(self.batch_size))
-                self.dataloader_train_cur_patch_size, _ = self.get_dataloaders()
+                _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+                self.dataloader_train_cur_patch_size, unused_val_loader = self.get_dataloaders()
+                _finish_augmenter(unused_val_loader)
                 # Maximal Patch Size Validation
                 self.patch_size = self.original_patch_size
                 self.configuration_manager.set_patch_size(self.patch_size)
                 self.batch_size = self.original_batch_size
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.dataloader_train_max_patch_size, self.dataloader_val_max_patch_size = self.get_dataloaders()
+                # the max-patch-size train loader is never iterated: do not keep its workers alive
+                _finish_augmenter(self.dataloader_train_max_patch_size)
                 self.initialized = True
 
                 self.patch_size = self.min_patch_size
@@ -379,7 +407,9 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance(nnUNetTrainer):
 
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.print_to_log_file('New Batch Size : ' + str(self.batch_size))
-                self.dataloader_train_cur_patch_size, _ = self.get_dataloaders()
+                _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+                self.dataloader_train_cur_patch_size, unused_val_loader = self.get_dataloaders()
+                _finish_augmenter(unused_val_loader)
 
             # training process: train on progressive patchsize
             self.on_epoch_start()
@@ -463,7 +493,7 @@ from nnunetv2.training.nnUNetTrainer.pretraining.dynamicPretrainedTrainer import
 
 
 
-class nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Performance(DynamicPretrainedTrainer):
+class nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Performance(_PGPSDataloaderShutdownMixin, DynamicPretrainedTrainer):
 
     def initialize(self):
         if not self.was_initialized:
@@ -651,6 +681,8 @@ class nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Perfo
 
             self.configuration_manager.set_batch_size(self.batch_size)
             self.print_to_log_file('New Batch Size : ' + str(self.batch_size))
+            _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+            _finish_augmenter(getattr(self, 'dataloader_val_max_patch_size', None))
             self.dataloader_train_cur_patch_size, self.dataloader_val_max_patch_size = self.get_dataloaders()
 
             self.initialized = True
@@ -667,13 +699,17 @@ class nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Perfo
                 self.batch_size = self.batch_sizes[self.stage]
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.print_to_log_file('Current batchsize : ' + str(self.batch_size))
-                self.dataloader_train_cur_patch_size, _ = self.get_dataloaders()
+                _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+                self.dataloader_train_cur_patch_size, unused_val_loader = self.get_dataloaders()
+                _finish_augmenter(unused_val_loader)
                 # Maximal Patch Size Validation
                 self.patch_size = self.original_patch_size
                 self.configuration_manager.set_patch_size(self.patch_size)
                 self.batch_size = self.original_batch_size
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.dataloader_train_max_patch_size, self.dataloader_val_max_patch_size = self.get_dataloaders()
+                # the max-patch-size train loader is never iterated: do not keep its workers alive
+                _finish_augmenter(self.dataloader_train_max_patch_size)
                 self.initialized = True
 
                 self.patch_size = self.min_patch_size
@@ -698,7 +734,9 @@ class nnUNetTrainer_DynamicPretrainedTrainer_ProgressiveGrowingOfPatchSize_Perfo
 
                 self.configuration_manager.set_batch_size(self.batch_size)
                 self.print_to_log_file('New Batch Size : ' + str(self.batch_size))
-                self.dataloader_train_cur_patch_size, _ = self.get_dataloaders()
+                _finish_augmenter(getattr(self, 'dataloader_train_cur_patch_size', None))
+                self.dataloader_train_cur_patch_size, unused_val_loader = self.get_dataloaders()
+                _finish_augmenter(unused_val_loader)
 
             # training process: train on progressive patchsize
             self.on_epoch_start()

@@ -315,6 +315,29 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_LayerNor
 
 
 
+from nnunetv2.training.nnUNetTrainer.variants.network_architecture.nnUNetTrainer_LayerNorm import FullLayerNormMixin
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_FullLayerNorm(
+        FullLayerNormMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop):
+    """
+    Split-crop PGPS (Performance) with full LayerNorm (over channels and voxels of each sample) instead of
+    InstanceNorm (nnUNetTrainer_LayerNorm.py): the 1 x 1 x 1 bottleneck of the smallest patches still has C values per
+    statistic. Baseline: nnUNetTrainer_FullLayerNorm.
+    """
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_FullLayerNorm_1Percent(
+        FullLayerNormMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_1Percent):
+    """Short debug run of nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_FullLayerNorm."""
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_FullLayerNorm_10Percent(
+        FullLayerNormMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_10Percent):
+    """10 % run of nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_FullLayerNorm."""
+
+
+
 from nnunetv2.training.nnUNetTrainer.variants.network_architecture.nnUNetTrainer_GroupNorm import \
     BottleneckGroupNormMixin
 

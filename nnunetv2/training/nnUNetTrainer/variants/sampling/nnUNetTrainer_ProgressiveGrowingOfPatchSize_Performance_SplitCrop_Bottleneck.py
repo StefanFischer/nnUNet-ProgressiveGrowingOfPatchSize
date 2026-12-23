@@ -64,8 +64,13 @@ class _StageNormLogMixin:
     def _log_stage_norms(self, epoch: int):
         if self.global_rank != 0:
             return
+        # the PGPS trainers keep the stage's patch size in self.patch_size; their configuration manager holds the final
+        # one during the first stage (it is reset after the validation dataloader is built)
+        patch_size = getattr(self, 'patch_size', None)
+        if patch_size is None:
+            patch_size = self.configuration_manager.patch_size
         entry = {'epoch': epoch, 'stage': int(getattr(self, 'stage', -1)),
-                 'patch_size': [int(i) for i in self.configuration_manager.patch_size],
+                 'patch_size': [int(i) for i in patch_size],
                  'lr': float(self.optimizer.param_groups[0]['lr'])}
         with torch.no_grad():
             for name, module in stage_modules(self.network):
@@ -99,7 +104,9 @@ class _NoWeightDecayMixin:
         if self.no_wd_scope == 'gates':
             params, seen = [], set()
             for m in network.modules():
+                # custom norm modules (not subclasses of torch's norms) mark themselves with is_norm_layer = True
                 if isinstance(m, (nn.modules.instancenorm._InstanceNorm, nn.GroupNorm, nn.modules.batchnorm._BatchNorm)) \
+                        or getattr(m, 'is_norm_layer', False) \
                         or isinstance(m, (nn.ConvTranspose1d, nn.ConvTranspose2d, nn.ConvTranspose3d)):
                     for p in m.parameters(recurse=False):
                         if id(p) not in seen:
