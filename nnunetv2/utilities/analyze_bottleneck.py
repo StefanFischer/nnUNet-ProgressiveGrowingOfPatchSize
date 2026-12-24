@@ -158,8 +158,16 @@ def ablation_report(model_folder: str, fold: int, checkpoint: str, stages: List[
         return np.nanmean(np.array(scores, dtype=float), axis=0)
 
     intact = evaluate()
-    print(f'  ablation ({len(val)} validation cases, Dice per class, no mirroring)')
-    print(f'    intact            mean {np.mean(intact):.4f} | ' + ' '.join(f'{x:.3f}' for x in intact))
+    # a class that is absent from every validation case and never predicted by the intact model has Dice nan; it is
+    # left out of the means (of every row, so that the changes compare the same classes)
+    valid = ~np.isnan(intact)
+
+    def mean(x):
+        return float(np.nanmean(x[valid])) if valid.any() else float('nan')
+
+    skipped = f', {int((~valid).sum())} class(es) without reference left out of the means' if not valid.all() else ''
+    print(f'  ablation ({len(val)} validation cases, Dice per class, no mirroring{skipped})')
+    print(f'    intact            mean {mean(intact):.4f} | ' + ' '.join(f'{x:.3f}' for x in intact))
     for s in stages:
         h = pred.network.encoder.stages[s].register_forward_hook(lambda m, i, o: torch.zeros_like(o))
         try:
@@ -167,8 +175,8 @@ def ablation_report(model_folder: str, fold: int, checkpoint: str, stages: List[
         finally:
             h.remove()
         n = len(pred.network.encoder.stages)
-        print(f'    enc.{s % n} zeroed{" (bn)" if s % n == n - 1 else "     "}  mean {np.mean(zeroed):.4f} '
-              f'(change {np.mean(zeroed) - np.mean(intact):+.4f}) | ' + ' '.join(f'{x:.3f}' for x in zeroed))
+        print(f'    enc.{s % n} zeroed{" (bn)" if s % n == n - 1 else "     "}  mean {mean(zeroed):.4f} '
+              f'(change {mean(zeroed) - mean(intact):+.4f}) | ' + ' '.join(f'{x:.3f}' for x in zeroed))
 
 
 def main():
