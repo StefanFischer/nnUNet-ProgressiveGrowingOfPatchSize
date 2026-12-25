@@ -32,6 +32,7 @@ For hard targets (t in {0, 1}) this is exactly nnU-Net's soft Dice (p + 1 - (1 -
 fractional targets it is 1 if and only if p = t, so its optimum is the class fractions, like that of the cross
 entropy. The Dice keeps the settings of the wrapped Dice loss (nonlinearity, batch Dice, background, smooth, DDP).
 """
+import math
 from typing import List, Tuple, Union
 
 import torch
@@ -47,10 +48,40 @@ from nnunetv2.training.nnUNetTrainer.variants.sampling.nnUNetTrainer_Progressive
     _StageNormLogMixin
 
 
+def class_fractions(labels: torch.Tensor, num_classes: int, ratios) -> torch.Tensor:
+    """
+    The fraction of every class in each block of size ratios of a label map (spatial dims only, values 0 ..
+    num_classes - 1): (num_classes, *spatial // ratios) float32. Equals average pooling the one-hot labels with
+    kernel = stride = ratios, but counts every voxel into its (class, block) bin, written directly in the class-first
+    layout of the result: no one-hot map of the full resolution, and the counting time grows with the number of
+    voxels, not with the number of classes.
+    """
+    spatial = labels.shape
+    new_shape = [i // r for i, r in zip(spatial, ratios)]
+    num_blocks = math.prod(new_shape)
+    block = torch.zeros((), dtype=torch.long)
+    for axis, (n, r, nb) in enumerate(zip(spatial, ratios, new_shape)):
+        view = [1] * len(spatial)
+        view[axis] = n
+        block = block * nb + (torch.arange(n) // r).view(view)
+    key = (labels.long() * num_blocks + block).flatten()
+    # whole counts (exact in float32 up to 2 ** 24 voxels per block), divided once: a pure block is exactly 1
+    fractions = torch.zeros(num_classes * num_blocks, dtype=torch.float32)
+    fractions.scatter_add_(0, key, torch.ones(key.numel(), dtype=torch.float32))
+    fractions /= math.prod(ratios)
+    return fractions.view(num_classes, *new_shape)
+
+
+def _pool_fractions(fractions: torch.Tensor, ratios) -> torch.Tensor:
+    """Class fractions of blocks made of ratios blocks of equal size: their average."""
+    pool = {1: F.avg_pool1d, 2: F.avg_pool2d, 3: F.avg_pool3d}[fractions.ndim - 1]
+    return pool(fractions, kernel_size=list(ratios), stride=list(ratios))
+
+
 class SoftDownsampleSegForDSTransform(SegOnlyTransform):
     """
     Scale 1: the segmentation as it is. Lower scales: the fraction of every class in each block (num_classes channels,
-    float32), by average pooling the one-hot segmentation with kernel = stride = block size.
+    float32), i.e. the one-hot segmentation average pooled with kernel = stride = block size (class_fractions).
     """
     def __init__(self, ds_scales: Union[List, Tuple], num_classes: int):
         super().__init__()
@@ -60,8 +91,8 @@ class SoftDownsampleSegForDSTransform(SegOnlyTransform):
     def _apply_to_segmentation(self, segmentation: torch.Tensor, **params) -> List[torch.Tensor]:
         assert segmentation.shape[0] == 1, 'one segmentation channel expected'
         spatial = segmentation.shape[1:]
-        pool = {1: F.avg_pool1d, 2: F.avg_pool2d, 3: F.avg_pool3d}[len(spatial)]
-        one_hot = None
+        labels = None
+        previous = None  # (ratios, fractions) of the last scale computed
         results = []
         for s in self.ds_scales:
             if not isinstance(s, (tuple, list)):
@@ -74,12 +105,19 @@ class SoftDownsampleSegForDSTransform(SegOnlyTransform):
             assert all(n > 0 and i % n == 0 for i, n in zip(spatial, new_shape)), \
                 f'deep supervision scale {s} does not divide the patch {tuple(spatial)}'
             ratios = [i // n for i, n in zip(spatial, new_shape)]
-            if one_hot is None:
+            if labels is None:
                 labels = segmentation[0].long()
                 assert labels.min() >= 0 and labels.max() < self.num_classes, \
                     f'labels must be in 0 .. {self.num_classes - 1}, got {int(labels.min())} .. {int(labels.max())}'
-                one_hot = F.one_hot(labels, self.num_classes).movedim(-1, 0).float()
-            results.append(pool(one_hot, kernel_size=ratios, stride=ratios))
+            # pool the previous (finer) fractions where the blocks nest and that reads fewer values than counting the
+            # full resolution again; the result is the same up to float rounding (pure blocks stay exactly 1)
+            if previous is not None and all(r % p == 0 for r, p in zip(ratios, previous[0])) and \
+                    previous[1].numel() <= labels.numel():
+                fractions = _pool_fractions(previous[1], [r // p for r, p in zip(ratios, previous[0])])
+            else:
+                fractions = class_fractions(labels, self.num_classes, ratios)
+            previous = (ratios, fractions)
+            results.append(fractions)
         return results
 
 

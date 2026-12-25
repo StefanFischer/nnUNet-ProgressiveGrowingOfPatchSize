@@ -175,11 +175,18 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NoStandardize1x1x1_
     full-run weight decay proxy."""
 
 
-class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NoStandardize1x1x1_NoWDGates(
-        _NoWDGatesMixin, NoStandardize1x1x1Mixin, _StageNormLogMixin,
-        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_1Percent):
-    """PGPS-Efficiency: no standardization at 1 x 1 x 1 and no weight decay on the gates, as a 1 % run with the
-    full-run weight decay proxy."""
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_NoStandardize1x1x1_NoWDGates_DSLowest_WDProxy_1Percent(
+        _DeepSupervisionLowestMixin, _NoWDGatesMixin, NoStandardize1x1x1Mixin, _OnePercentWDProxyMixin,
+        _StageNormLogMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_1Percent):
+    """nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_NoStandardize1x1x1_NoWDGates_WDProxy_1Percent
+    with deep supervision also on the lowest decoder output (nnU-Net's hard deep supervision, no soft targets)."""
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NoStandardize1x1x1_NoWDGates_DSLowest_WDProxy_1Percent(
+        _DeepSupervisionLowestMixin, _NoWDGatesMixin, NoStandardize1x1x1Mixin, _OnePercentWDProxyMixin,
+        _StageNormLogMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_1Percent):
+    """nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NoStandardize1x1x1_NoWDGates_WDProxy_1Percent with deep
+    supervision also on the lowest decoder output (nnU-Net's hard deep supervision, no soft targets)."""
 
 
 class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_NoStandardize1x1x1_NoWDGates_SoftDeepSupervision_SoftDice_WDProxy_1Percent(
@@ -222,3 +229,17 @@ class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_NoStanda
         _NoWDGatesMixin, NoStandardize1x1x1Mixin, _StageNormLogMixin, nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop):
     """Split-crop PGPS (Performance, foreground patient first): no standardization at 1 x 1 x 1 and no weight decay on
     the gates (full run)."""
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency_NoStandardize1x1x1_NoWDGates_DSLowest(
+        _DeepSupervisionLowestMixin, _NoWDGatesMixin, NoStandardize1x1x1Mixin, _StageNormLogMixin,
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Efficiency):
+    """PGPS-Efficiency: no standardization at 1 x 1 x 1, no weight decay on the gates and deep supervision also on the
+    lowest decoder output (full run)."""
+
+
+class nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop_NoStandardize1x1x1_NoWDGates_DSLowest(
+        _DeepSupervisionLowestMixin, _NoWDGatesMixin, NoStandardize1x1x1Mixin, _StageNormLogMixin,
+        nnUNetTrainer_ProgressiveGrowingOfPatchSize_Performance_SplitCrop):
+    """Split-crop PGPS (Performance, foreground patient first): no standardization at 1 x 1 x 1, no weight decay on the
+    gates and deep supervision also on the lowest decoder output (full run)."""
